@@ -1,0 +1,40 @@
+{
+  "binary_sha256": "3d31efecd4d09625a5d04597ad857f3475d35e6d63a3365912a7edd4c60770a5",
+  "sources_sha256": "8a59c79e1f66bf76e47eb6fde21b6ce41607730a25433b36ee1b683dc7807b0c",
+  "package": {
+    "name": "busybox-static-1.36.1-r31.apk",
+    "url": "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/armv7/busybox-static-1.36.1-r31.apk",
+    "sha256": "be29041c1584a296c8fa3bbc4488c233ad23936dcbd45abceb90c09e0aa9aadb"
+  },
+  "aports": {
+    "name": "aports-5842f00d25a8fd0ecce5429c5748a037e05507db.tar.gz",
+    "url": "https://codeload.github.com/alpinelinux/aports/tar.gz/5842f00d25a8fd0ecce5429c5748a037e05507db",
+    "sha256": "c367dbe989430f72b6293ba00853a092114c19398835feeadd9dc862fcd822d8"
+  },
+  "sources": [
+    {
+      "name": "busybox-1.36.1.tar.bz2",
+      "url": "https://busybox.net/downloads/busybox-1.36.1.tar.bz2",
+      "sha256": "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314",
+      "license": "LICENSE"
+    },
+    {
+      "name": "musl-1.2.5.tar.gz",
+      "url": "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
+      "sha256": "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4",
+      "license": "COPYRIGHT"
+    },
+    {
+      "name": "skalibs-2.14.1.1.tar.gz",
+      "url": "https://distfiles.alpinelinux.org/distfiles/v3.20/skalibs-2.14.1.1.tar.gz",
+      "sha256": "b6b79b816f4ba0b6801676b0ed4179b59c8c7809eeffe26db672e404636befc3",
+      "license": "COPYING"
+    },
+    {
+      "name": "utmps-0.1.2.2.tar.gz",
+      "url": "https://distfiles.alpinelinux.org/distfiles/v3.20/utmps-0.1.2.2.tar.gz",
+      "sha256": "f7ffa3714c65973bb95fbcf1501c06fc0478d93a51cea1b373ec6811c2425f52",
+      "license": "COPYING"
+    }
+  ]
+}

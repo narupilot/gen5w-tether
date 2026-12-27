@@ -1,8 +1,8 @@
 # ADR 001 — 관측과 활성화 조건
 
-상태는 채택이다. 차량용 런타임과 패키지 진입점은 기준선 및 실차 증거를 기다린다.
+읽기 전용 진단 경로는 채택했다. 실제 전달 정책과 활성화 경로는 실차 근거를 기다린다.
 
-첫 구현은 읽기 전용 수집기와 구조화된 스냅샷이다. 로컬 개발 도구에는 Python 표준 라이브러리를 사용한다. 차량 런타임 선택은 Android API 수준, 설치 권한과 패키지 진입점, 화면 및 입력 조건을 확인한 뒤 기록한다. 콘솔은 Manager Launch에서 여는 별도 Android Activity로 시작한다. NEMESIS 1.16.9의 PackageActivity는 실행 요청을 패키지 CLI로 위임하고 결과 텍스트를 토스트로 표시한다. 앱은 공개 API로 읽을 수 있는 상태부터 제공한다. [PackageActivity.java (1.16.9)](https://github.com/xwtk/hmg_nemesis/blob/809e966ecdda4d6483ed8188fa80e84a95a5e458/NEMESIS%20Source/manager/src/com/nemesis/manager/PackageActivity.java#L59-L71)
+첫 구현은 읽기 전용 수집기와 구조화된 스냅샷이다. 로컬 개발 도구에는 Python 표준 라이브러리를 사용한다. 차량에는 API 19부터 실행 가능한 Java 앱과 고정 셸·AWK 수집기를 사용한다. 콘솔은 Manager Launch에서 여는 별도 Android Activity로 시작한다. NEMESIS 1.16.9의 PackageActivity는 실행 요청을 패키지 CLI로 위임하고 결과 텍스트를 토스트로 표시한다. 앱은 공개 API로 읽을 수 있는 상태부터 제공한다. [PackageActivity.java (1.16.9)](https://github.com/xwtk/hmg_nemesis/blob/809e966ecdda4d6483ed8188fa80e84a95a5e458/NEMESIS%20Source/manager/src/com/nemesis/manager/PackageActivity.java#L59-L71)
 
 | 후보 | 채택에 필요한 증거 |
 | --- | --- |
@@ -24,3 +24,13 @@ DNS는 승인된 업스트림에서 사용할 수 있는 리졸버를 우선 평
 ## AOSP 4.4.4 비교 기준
 
 AOSP KitKat의 테더링 상태 머신은 다운스트림 인터페이스 단위로 NAT를 연결한다. DHCP 시작과 DNS 포워딩 설정은 테더링 서비스가 공유하고, 종료 시 IP 포워딩도 변경한다. 이 구조의 재사용은 Gen5W에서 순정 AP의 DHCP와 방화벽 소유권을 보존하고 단말별 전달 제한을 별도로 보장할 수 있을 때만 검토한다. Hyundai의 실제 netd 빌드와 프레임워크 변경은 확인되지 않았다. [AOSP Tethering.java (android-4.4.4_r2)](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-4.4.4_r2/services/java/com/android/server/connectivity/Tethering.java#L1152-L1192)
+
+## ADR 002 — 진단 실행과 USB 기록 권한 분리
+
+0.3.1에서 채택했다. [설치 버전의 제약](upstream.md#031에서-다시-확인한-호환성-조건)에 따라 다음 경계를 유지한다.
+
+- Manager는 명시적 Activity를 연다. 앱이 Intent에서 실행 인자를 받지 않는다. 진단 버튼만 고정된 NEMESIS 호출을 시작한다. 작업 스레드에서 Android 관측과 수집기 결과를 분리하며, 앱은 허용한 형식의 항목만 저장한다.
+- NEMESIS ZIP 해제 시 실행 비트가 사라지고 순정 도구마다 지원 범위가 다르다. [설치 훅](../package/bin/install.sh)은 자신의 폴더와 일반 파일을 확인한 뒤 자체 ARMv7 도구 하나에만 0700을 설정한다. 시스템을 변경하거나 별도의 상주 서비스, 링크, 부팅 훅을 설치하지 않는다. NEMESIS가 패키지 디렉터리를 지우면 도구도 제거된다.
+- 차량의 `ip` 등 조회 도구와 자체 BusyBox의 실제 지원을 검사한다. 호스트에서만 의존성을 받아 해시를 대조한다. 일부 조회가 실패하면 확인된 항목만 유지한다. `netd`, AP 관리자와 정책 소유자는 그대로 유지한다.
+- 기록과 내보내기는 앱 UID로만 수행한다. 기록 저장은 임시 쓰기와 동기화 후 교체한다. USB는 실제 마운트 확인 또는 Android 로컬 문서 선택을 거친다. 쓴 내용을 다시 읽어 대조하지 못한 경우에는 성공을 표시하지 않는다. 외부 저장소로 권한 명령을 전달하지 않는다.
+- 익명 별칭은 개별 캡처 범위로 제한한다. 여러 시점에서 같은 단말임을 자동 추적하지 않는다. 인터넷 접속 능력, 검증된 경로, 회선 공유 승인은 독립 조건이다.

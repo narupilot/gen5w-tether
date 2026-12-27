@@ -6,7 +6,7 @@
 emit() {
     # All arguments are fixed identifiers, enumerated states, or numeric/coarse
     # summaries produced below. JSON strings therefore need no dynamic escaping.
-    printf '{"id":"%s","source":"%s","status":"%s","summary":"%s"}\n' "$1" "$2" "$3" "$4"
+    echo '{"id":"'"$1"'","source":"'"$2"'","status":"'"$3"'","summary":"'"$4"'"}'
 }
 
 end_record() { emit collector_end collector ok complete=1; }
@@ -23,40 +23,72 @@ PATH=/system/bin:/system/xbin:/data/nemesis/bin
 LC_ALL=C
 export PATH LC_ALL
 
-# The fixture tests provide mock id/getprop binaries via PATH. Normal runs must
-# be root on Android; this prevents accidental probing of a development host.
-uid=$(id -u 2>/dev/null)
-if [ "$uid" != 0 ]; then
+# Android 4.4 toolbox id has no -u option. Match the first field only.
+identity=$(id 2>/dev/null) || identity=
+case "$identity" in
+    uid=0\(*|uid=0\ *|uid=0) ;;
+    *)
     emit host_guard shell permission_denied root_required=1
     end_record
     exit 0
-fi
+    ;;
+esac
+unset identity
 if ! command -v getprop >/dev/null 2>&1; then
     emit host_guard shell unsupported android_required=1
     end_record
     exit 0
 fi
-TIMEOUT_KIND=command
-if command -v timeout >/dev/null 2>&1; then
-    TIMEOUT_BIN=$(command -v timeout)
-elif [ -x /system/bin/busybox ]; then
+# The same static ARMv7 build as Korea Projection 1.8.0, installed
+# independently. Do not rely on permissions or tools in another package.
+BB=
+toolset=standalone
+for candidate in /data/nemesis/apps/5w.bluelink.tethering/bin/busybox /system/bin/busybox; do
+    [ -f "$candidate" ] && [ ! -L "$candidate" ] && [ -x "$candidate" ] || continue
+    "$candidate" awk 'BEGIN { exit 0 }' </dev/null >/dev/null 2>&1 || continue
+    [ "$("$candidate" timeout 2 "$candidate" awk 'BEGIN { print "ok" }' 2>/dev/null)" = ok ] || continue
+    BB=$candidate
+    case "$BB" in /system/*) toolset=system;; *) toolset=bundled;; esac
+    break
+done
+if [ -n "$BB" ]; then
     TIMEOUT_KIND=busybox
-    TIMEOUT_BIN=/system/bin/busybox
-elif [ -x /data/nemesis/apps/korea.projection/bin/busybox ]; then
-    # Fixed package path used by Korea Projection on Android 19; this binary is
-    # optional and may be unavailable due to ABI or mount restrictions.
-    TIMEOUT_KIND=busybox
-    TIMEOUT_BIN=/data/nemesis/apps/korea.projection/bin/busybox
+    TIMEOUT_BIN=$BB
+    AWK_KIND=busybox
+    AWK_BIN=$BB
+    # The KitKat shell and toolbox may lack awk.
+    awk() { "$BB" awk "$@"; }
 else
-    emit host_guard shell unsupported timeout_required=1
+    # Support systems with standalone tools, including development fixtures.
+    if ! command -v timeout >/dev/null 2>&1 ||
+       ! command -v awk >/dev/null 2>&1; then
+        emit host_guard shell unsupported tools_required=1
+        end_record
+        exit 0
+    fi
+    TIMEOUT_KIND=command
+    TIMEOUT_BIN=$(command -v timeout)
+    AWK_KIND=command
+    AWK_BIN=$(command -v awk)
+    "$AWK_BIN" 'BEGIN { exit 0 }' </dev/null >/dev/null 2>&1 || {
+        emit host_guard shell unsupported awk_required=1; end_record; exit 0;
+    }
+fi
+# Large captures must stay in the shell. Passing them to an external printf
+# can exceed Linux MAX_ARG_STRLEN. mksh provides a literal print builtin.
+# Other shells must provide a builtin printf, or fail before collecting data.
+if [ -n "${KSH_VERSION-}" ] && [ "$(print -r -- ok 2>/dev/null)" = ok ]; then
+    literal_line() { print -r -- "$1"; }
+elif [ "$(command -v printf 2>/dev/null)" = printf ]; then
+    literal_line() { command printf '%s\n' "$1"; }
+else
+    emit host_guard shell unsupported builtin_output_required=1
     end_record
     exit 0
 fi
 if [ "$TIMEOUT_KIND" = busybox ]; then
-    "$TIMEOUT_BIN" timeout 2 true >/dev/null 2>&1 || { emit host_guard shell unsupported timeout_required=1; end_record; exit 0; }
     sdk=$("$TIMEOUT_BIN" timeout 2 getprop ro.build.version.sdk 2>/dev/null)
 else
-    "$TIMEOUT_BIN" 2 true >/dev/null 2>&1 || { emit host_guard shell unsupported timeout_required=1; end_record; exit 0; }
     sdk=$("$TIMEOUT_BIN" 2 getprop ro.build.version.sdk 2>/dev/null)
 fi
 if [ -z "$sdk" ]; then
@@ -64,30 +96,10 @@ if [ -z "$sdk" ]; then
     end_record
     exit 0
 fi
-AWK_KIND=command
-if command -v awk >/dev/null 2>&1; then
-    AWK_BIN=$(command -v awk)
-elif [ -x /system/bin/busybox ]; then
-    AWK_KIND=busybox
-    AWK_BIN=/system/bin/busybox
-elif [ -x /data/nemesis/apps/korea.projection/bin/busybox ]; then
-    AWK_KIND=busybox
-    AWK_BIN=/data/nemesis/apps/korea.projection/bin/busybox
-else
-    emit host_guard shell unsupported awk_required=1
-    end_record
-    exit 0
-fi
-awk() { if [ "$AWK_KIND" = busybox ]; then "$AWK_BIN" awk "$@"; else "$AWK_BIN" "$@"; fi; }
-if [ "$AWK_KIND" = busybox ]; then
-    "$AWK_BIN" awk 'BEGIN { exit 0 }' >/dev/null 2>&1 || { emit host_guard shell unsupported awk_required=1; end_record; exit 0; }
-else
-    "$AWK_BIN" 'BEGIN { exit 0 }' >/dev/null 2>&1 || { emit host_guard shell unsupported awk_required=1; end_record; exit 0; }
-fi
 
 # Count only. Never place captured command output in emitted summaries.
-line_count() { printf '%s\n' "$1" | awk 'NF { n++ } END { print n+0 }'; }
-count_pattern() { printf '%s\n' "$1" | awk -v p="$2" '$0 ~ p { n++ } END { print n+0 }'; }
+line_count() { literal_line "$1" | awk 'NF { n++ } END { print n+0 }'; }
+count_pattern() { literal_line "$1" | awk -v p="$2" '$0 ~ p { n++ } END { print n+0 }'; }
 
 TOPOLOGY_FILE=/data/nemesis/apps/5w.bluelink.tethering/bin/topology.awk
 
@@ -96,8 +108,8 @@ emit_topology() {
         emit "ipv${1}_${2}_detail" ip "$3" reason=query_unavailable
     elif [ ! -r "$TOPOLOGY_FILE" ]; then
         emit "ipv${1}_${2}_detail" ip unsupported reason=parser_unavailable
-    elif rows=$(printf '%s\n' "$4" | awk -v family="$1" -v kind="$2" -f "$TOPOLOGY_FILE" 2>/dev/null); then
-        printf '%s\n' "$rows"
+    elif rows=$(literal_line "$4" | awk -v family="$1" -v kind="$2" -f "$TOPOLOGY_FILE" 2>/dev/null); then
+        literal_line "$rows"
     else
         emit "ipv${1}_${2}_detail" ip failed reason=parser_failed
     fi
@@ -108,6 +120,7 @@ emit_topology() {
 run_capture() {
     RUN_STATUS=ok
     RUN_TEXT=
+    if [ "$1" = ip ] && [ "$ip_source" = busybox ]; then set -- "$BB" "$@"; fi
     if ! command -v "$1" >/dev/null 2>&1; then
         RUN_STATUS=unsupported
         return 0
@@ -137,39 +150,71 @@ run_ndc_capture() {
     shift
     run_capture ndc "$@"
     [ "$RUN_STATUS" = ok ] || return 0
-    NDC_CODE=$(printf '%s\n' "$RUN_TEXT" | awk 'NF { if ($1 ~ /^[0-9][0-9][0-9]$/) { print $1; exit } }')
-    case "$NDC_CODE" in
-        "$NDC_EXPECTED")
-            RUN_TEXT=$(printf '%s\n' "$RUN_TEXT" | awk -v expected="$NDC_EXPECTED" '
-                $1==expected {
-                    out=""; start=2
-                    if (start<=NF && $start ~ /^[0-9]+$/) start++
-                    for (i=start;i<=NF;i++) out=out (out==""?"":" ") $i
-                    if (out!="") print out
-                }')
-            ;;
-        200)
-            # A bare terminal success (optionally followed by a numeric serial)
-            # is an empty list. Do not forward any unexpected payload.
-            if ! printf '%s\n' "$RUN_TEXT" | awk 'NF && ($1!="200" || NF>2 || (NF==2 && $2 !~ /^[0-9]+$/)) { bad=1 } END { exit bad }'; then
-                RUN_STATUS=failed
-            fi
-            RUN_TEXT=
-            ;;
-        111|112|210) RUN_STATUS=unsupported; RUN_TEXT=;;
+    # AOSP android-4.4.4_r2 CommandListener.cpp:714-735,791-794,
+    # ResponseCode.h:28-35. Both lists require the final 200 response.
+    # A raw exit code of zero can also accompany a 4xx/5xx response.
+    NDC_RESULT=$(literal_line "$RUN_TEXT" | awk -v expected="$NDC_EXPECTED" '
+        NF {
+            if (ended) { bad=1; next }
+            code=$1
+            sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+            sub(/^[0-9]+[[:space:]]+/, "")
+            sub(/[[:space:]]+$/, "")
+            if (code==expected) {
+                if (expected=="210") {
+                    if ($0 !~ /^Tethering (services )?(started|stopped)$/) bad=1
+                    ended=1
+                } else if (expected=="111") {
+                    if ($0 !~ /^[A-Za-z0-9_.:-]+$/ || length($0)>15) bad=1
+                } else if (expected=="112" && $0 !~ /^([0-9]+[.][0-9]+[.][0-9]+[.][0-9]+|[0-9A-Fa-f:]*:[0-9A-Fa-f:]+)$/) bad=1
+                if (!bad) print $0
+                rows++
+            } else if (code=="200" && expected!="210") {
+                if ($0!="Tether operation succeeded" &&
+                    !(expected=="111" && $0=="Tether interface list completed") &&
+                    !(expected=="112" && ($0=="Tether dns list completed" || $0=="Tether DNS list completed"))) bad=1
+                ended=1
+            } else if (!rows && $0 ~ /^(Command not recognized|Tethering unsupported|Unknown tether cmd|Unknown command)$/) {
+                unsupported=1; ended=1
+            } else if (!rows && tolower($0) ~ /^(permission denied|operation not permitted)$/) {
+                denied=1; ended=1
+            } else bad=1
+        }
+        END {
+            if (bad || !ended) exit 1
+            if (unsupported) exit 2
+            if (denied) exit 3
+        }')
+    case "$?" in
+        0) RUN_TEXT=$NDC_RESULT;;
+        2) RUN_STATUS=unsupported; RUN_TEXT=;;
+        3) RUN_STATUS=permission_denied; RUN_TEXT=;;
         *) RUN_STATUS=failed; RUN_TEXT=;;
     esac
+    unset NDC_RESULT
 }
 
 # Tool availability is reported as booleans, not paths or version strings.
 for tool in ip iptables ip6tables iptables-save ip6tables-save iw ps pm dumpsys nemesis service getprop timeout ndc tr; do
     if command -v "$tool" >/dev/null 2>&1; then v=1; else v=0; fi
     case "$tool" in
-        ip) ipv=$v;; iptables-save) iptv=$v;; ip6tables-save) ip6v=$v;; iw) iwv=$v;;
+        ip) ipv=$v;; iptables) ipt=$v;; ip6tables) ip6t=$v;; iptables-save) iptv=$v;; ip6tables-save) ip6v=$v;; iw) iwv=$v;;
         ps) psv=$v;; pm) pmv=$v;; dumpsys) dumpv=$v;; nemesis) nemv=$v;; service) servicev=$v;; getprop) getv=$v;; timeout) timev=$v;; ndc) ndcv=$v;; tr) trv=$v;;
     esac
 done
-emit tools tools ok ip=$ipv,iptables_save=$iptv,ip6tables_save=$ip6v,iw=$iwv,ps=$psv,pm=$pmv,dumpsys=$dumpv,nemesis=$nemv,service=$servicev,getprop=$getv,timeout=$timev,ndc=$ndcv,tr=$trv
+if [ -n "$BB" ]; then
+    if "$BB" tr '\000' '\n' </dev/null >/dev/null 2>&1; then trv=1; else trv=0; fi
+    timev=1
+else
+    if command -v tr >/dev/null 2>&1; then trv=1; else trv=0; fi
+    timev=1
+fi
+ip_source=none
+if [ "$ipv" = 1 ]; then ip_source=system
+elif [ -n "$BB" ] && "$BB" --list 2>/dev/null | awk '$1=="ip" {found=1} END {exit !found}'; then
+    ip_source=busybox; ipv=1
+fi
+emit tools tools ok ip=$ipv,ip_source=$ip_source,toolset=$toolset,iptables=$ipt,ip6tables=$ip6t,iptables_save=$iptv,ip6tables_save=$ip6v,iw=$iwv,ps=$psv,pm=$pmv,dumpsys=$dumpv,nemesis=$nemv,service=$servicev,getprop=$getv,timeout=$timev,ndc=$ndcv,tr=$trv
 
 # Link inventory: interface names and hardware addresses are consumed only to
 # derive counts and a coarse interface class.
@@ -200,8 +245,8 @@ d4=$(count_pattern "$r4_text" '^default([[:space:]]|$)'); d6=$(count_pattern "$r
 rt4=$(count_pattern "$r4_text" '(^|[[:space:]])table[[:space:]]+[0-9]+')
 rt6=$(count_pattern "$r6_text" '(^|[[:space:]])table[[:space:]]+[0-9]+')
 d4dev=none; d6dev=none
-if [ "$d4" -gt 0 ]; then d4if=$(printf '%s\n' "$r4_text" | awk '/^default([[:space:]]|$)/ { for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit} }'); fi
-if [ "$d6" -gt 0 ]; then d6if=$(printf '%s\n' "$r6_text" | awk '/^default([[:space:]]|$)/ { for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit} }'); fi
+if [ "$d4" -gt 0 ]; then d4if=$(literal_line "$r4_text" | awk '/^default([[:space:]]|$)/ { for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit} }'); fi
+if [ "$d6" -gt 0 ]; then d6if=$(literal_line "$r6_text" | awk '/^default([[:space:]]|$)/ { for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit} }'); fi
 classify_if() {
     case "$1" in wlan*|wifi*|wlan[0-9]*) echo wifi;; rmnet*|ccmni*|pdp*) echo cellular;; eth*|usb*) echo ethernet;; "") echo none;; *) echo other;; esac
 }
@@ -252,12 +297,75 @@ read_forward /proc/sys/net/ipv6/conf/all/forwarding; f6=$value; f6s=$value_statu
 fs=ok; [ "$f4s" = ok ] || fs=$f4s; [ "$f6s" = ok ] || { [ "$fs" != ok ] || fs=$f6s; }
 emit forwarding proc "$fs" ipv4=$f4,ipv6=$f6
 
-# Firewall commands read rules but only return aggregate row counts and coarse
-# chain/policy indicators. No rule text, addresses, marks, or ports are emitted.
-run_capture iptables-save
-fw4_status=$RUN_STATUS; fw4_text=$RUN_TEXT
-run_capture ip6tables-save
-fw6_status=$RUN_STATUS; fw6_text=$RUN_TEXT
+# AOSP 4.4.4 builds iptables/ip6tables but does not require *tables-save.
+# Only list tables already active in this network namespace. An inaccessible
+# /proc list is not an invitation to guess names or load missing modules.
+# --modprobe=/dev/null disables the command's optional module helper.
+read_firewall() {
+    FW_TEXT=; FW_METHOD=save; FW_LISTED=0; FW_SKIPPED=0
+    if [ "$1" = 4 ]; then
+        run_capture iptables-save --modprobe=/dev/null
+    else
+        run_capture ip6tables-save --modprobe=/dev/null
+    fi
+    FW_STATUS=$RUN_STATUS
+    if [ "$RUN_STATUS" = ok ]; then
+        FW_TEXT=$RUN_TEXT
+        FW_LISTED=$(count_pattern "$RUN_TEXT" '^[*]')
+        return
+    fi
+    if [ "$RUN_STATUS" = permission_denied ]; then return; fi
+    FW_METHOD=list
+    if [ ! -r "$2" ]; then
+        if [ -e "$2" ]; then FW_STATUS=permission_denied; fi
+        return
+    fi
+    FW_STATUS=ok
+    fw_seen=" "
+    while IFS= read -r fw_table; do
+        case "$fw_table" in
+            filter|nat|mangle|raw|security) ;;
+            *) FW_SKIPPED=$((FW_SKIPPED+1)); FW_STATUS=unsupported; continue;;
+        esac
+        case "$fw_seen" in *" $fw_table "*) continue;; esac
+        fw_seen="$fw_seen$fw_table "
+        if [ "$1" = 4 ]; then
+            run_capture iptables --modprobe=/dev/null -t "$fw_table" -S
+        else
+            run_capture ip6tables --modprobe=/dev/null -t "$fw_table" -S
+        fi
+        if [ "$RUN_STATUS" != ok ]; then
+            FW_SKIPPED=$((FW_SKIPPED+1))
+            FW_STATUS=$RUN_STATUS
+            continue
+        fi
+        # Preserve declaration order, built-in policy, jumps and rule order.
+        # Discard diagnostics and reject partial or malformed listings.
+        if fw_table_rows=$(literal_line "$RUN_TEXT" | awk '
+            $1=="-P" && NF==3 && $3 ~ /^(ACCEPT|DROP|REJECT)$/ {print ":" $2, $3; chains++; next}
+            $1=="-N" && NF==2 {print ":" $2, "-"; chains++; next}
+            $1=="-A" && NF>=2 {print; next}
+            NF {bad=1}
+            END {if (bad || !chains) exit 1}'); then
+            FW_LISTED=$((FW_LISTED+1))
+            if [ -n "$FW_TEXT" ]; then FW_TEXT="$FW_TEXT
+"; fi
+            FW_TEXT="$FW_TEXT*$fw_table
+$fw_table_rows
+COMMIT"
+        else
+            FW_SKIPPED=$((FW_SKIPPED+1))
+            FW_STATUS=failed
+        fi
+    done < "$2"
+}
+read_firewall 4 /proc/net/ip_tables_names
+fw4_status=$FW_STATUS; fw4_text=$FW_TEXT
+emit ipv4_firewall_source iptables "$FW_STATUS" method=$FW_METHOD,listed=$FW_LISTED,skipped=$FW_SKIPPED
+read_firewall 6 /proc/net/ip6_tables_names
+fw6_status=$FW_STATUS; fw6_text=$FW_TEXT
+emit ipv6_firewall_source iptables "$FW_STATUS" method=$FW_METHOD,listed=$FW_LISTED,skipped=$FW_SKIPPED
+unset FW_TEXT fw_table_rows
 fw4=$(count_pattern "$fw4_text" '^-A '); fw6=$(count_pattern "$fw6_text" '^-A ')
 chains4=$(count_pattern "$fw4_text" '^:[^ ]+'); chains6=$(count_pattern "$fw6_text" '^:[^ ]+')
 filter4=$(count_pattern "$fw4_text" '^[*]filter$'); nat4=$(count_pattern "$fw4_text" '^[*]nat$'); mangle4=$(count_pattern "$fw4_text" '^[*]mangle$')
@@ -274,7 +382,7 @@ firewall_features() {
         emit "ipv${1}_firewall_features" iptables "$2" reason=query_unavailable
         return
     fi
-    summary=$(printf '%s\n' "$3" | awk '
+    summary=$(literal_line "$3" | awk '
         BEGIN { policy="unknown" }
         /^\*/ { table=substr($1, 2) }
         table=="filter" && $1==":FORWARD" {
@@ -301,44 +409,130 @@ firewall_features() {
 firewall_features 4 "$fw4_status" "$fw4_text"
 firewall_features 6 "$fw6_status" "$fw6_text"
 
-# Neighbor tables expose counts only.
+# Keep counts here and pseudonymized relationships in the separate parser.
 run_capture ip -4 neigh show
 n4s=$RUN_STATUS; n4text=$RUN_TEXT; n4=$(line_count "$n4text")
+if [ "$n4s" != ok ]; then
+    # The kernel ARP cache is IPv4 only. Convert validated rows to the
+    # ip-neighbor format used by the relationship parser.
+    if [ -L /proc/net/arp ] || [ ! -r /proc/net/arp ]; then
+        emit arp_cache proc unsupported reason=cache_unavailable
+    else
+        if [ -n "$BB" ]; then run_capture "$BB" head -c 65538 /proc/net/arp
+        else run_capture head -c 65538 /proc/net/arp; fi
+        arp_status=$RUN_STATUS
+        if [ "$arp_status" = ok ] && [ "${#RUN_TEXT}" -lt 65536 ]; then
+            arp_rows=$(literal_line "$RUN_TEXT" | awk '
+                function ip(s,a,n,i) {
+                    n=split(s,a,"[.]"); if(n!=4) return 0
+                    for(i=1;i<=4;i++) if(a[i] !~ /^[0-9]+$/ || length(a[i])>3 || a[i]+0>255) return 0
+                    return 1
+                }
+                function mac(s,a,n,i) {
+                    n=split(s,a,":"); if(n!=6) return 0
+                    for(i=1;i<=6;i++) if(a[i] !~ /^[[:xdigit:]][[:xdigit:]]$/) return 0
+                    return 1
+                }
+                NR==1 { if($1!="IP" || $2!="address") bad=1; next }
+                NF>=6 && ip($1) && mac($4) && $6 ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ &&
+                    length($6)<=15 && $3 ~ /^0[xX][0-9a-fA-F]+$/ && $3 ~ /[2367aAbBeEfF]$/ {
+                    print $1, "dev", $6, "lladdr", $4, "STALE"
+                }
+                END { if (NR==0 || bad) exit 1 }
+            ')
+            arp_rc=$?
+            if [ "$arp_rc" -eq 0 ]; then
+                n4s=ok; n4text=$arp_rows; n4=$(line_count "$n4text")
+                emit arp_cache proc ok "entries=$n4"
+            else emit arp_cache proc failed reason=cache_invalid; fi
+        else emit arp_cache proc failed reason=cache_unavailable; fi
+    fi
+fi
 run_capture ip -6 neigh show
 n6s=$RUN_STATUS; n6text=$RUN_TEXT; n6=$(line_count "$n6text")
 ns=ok; [ "$n4s" = ok ] || ns=$n4s; [ "$n6s" = ok ] || { [ "$ns" != ok ] || ns=$n6s; }
 n4v=$n4; n6v=$n6; [ "$n4s" = ok ] || n4v=unknown; [ "$n6s" = ok ] || n6v=unknown
 emit neighbors ip "$ns" ipv4=$n4v,ipv6=$n6v
 
-# Wi-Fi PHY, AP interface, and associated station counts. Interface identifiers
-# are never output; station dump rows are counted without retaining addresses.
+# Linux cfg80211 links a wireless netdev to its PHY even on builds without
+# iw. Join through ifindex only. Presence in sysfs says nothing about AP mode.
+wireless_sysfs() {
+    if [ ! -d /sys/class/net ]; then
+        emit wireless_sysfs proc_sysfs unsupported reason=query_unavailable
+        return
+    fi
+    if [ ! -r /sys/class/net ] || [ ! -x /sys/class/net ]; then
+        emit wireless_sysfs proc_sysfs permission_denied reason=access_denied
+        return
+    fi
+    wifi_seen=0; wifi_truncated=0
+    for netdev in /sys/class/net/*; do
+        [ -d "$netdev/phy80211" ] || [ -d "$netdev/wireless" ] || continue
+        if [ "$wifi_seen" -ge 16 ]; then wifi_truncated=1; break; fi
+        wifi_seen=$((wifi_seen + 1))
+        link_index=unknown; radio=unknown; query=ok
+        if [ ! -r "$netdev/ifindex" ]; then query=permission_denied
+        elif IFS= read -r number 2>/dev/null < "$netdev/ifindex"; then
+            case "$number" in ''|0*|*[!0-9]*) query=failed;;
+                *) if [ "${#number}" -le 10 ]; then link_index=$number; else query=failed; fi;;
+            esac
+        else query=failed; fi
+        if [ ! -e "$netdev/phy80211/index" ]; then
+            [ "$query" != ok ] || query=unsupported
+        elif [ ! -r "$netdev/phy80211/index" ]; then query=permission_denied
+        elif IFS= read -r number 2>/dev/null < "$netdev/phy80211/index"; then
+            case "$number" in ''|*[!0-9]*) query=failed;;
+                *) if [ "${#number}" -le 7 ]; then radio=phy$number; else query=failed; fi;;
+            esac
+        else query=failed; fi
+        emit "wifi_link_$wifi_seen" proc_sysfs "$query" "ifindex=$link_index,phy=$radio"
+    done
+    emit wireless_sysfs proc_sysfs ok interfaces=$wifi_seen,truncated=$wifi_truncated
+}
+wireless_sysfs
+
+# Station/interface pairs live only in memory until the relationship pass.
 run_capture iw dev
 iw_status=$RUN_STATUS; iw_text=$RUN_TEXT
 phys=$(count_pattern "$iw_text" '^phy#')
-ap_records=$(printf '%s\n' "$iw_text" | awk '/^phy#/ { p=$1; sub("phy#", "", p) } $1=="Interface" { i=$2 } $1=="type" && $2=="AP" { n++; if(i!="" && n<=4) names=names " " p ":" i } END { print n+0; print names }')
-apn=$(printf '%s\n' "$ap_records" | awk 'NR==1 {print $0}')
-apnames=$(printf '%s\n' "$ap_records" | awk 'NR==2 {print $0}')
+ap_records=$(literal_line "$iw_text" | awk '/^phy#/ { p=$1; sub("phy#", "", p) } $1=="Interface" { i=$2 } $1=="type" && $2=="AP" { n++; if(i!="" && n<=4) names=names " " p ":" i } END { print n+0; print names }')
+apn=$(literal_line "$ap_records" | awk 'NR==1 {print $0}')
+apnames=$(literal_line "$ap_records" | awk 'NR==2 {print $0}')
 stations=0
 station_text=
 station_status=$iw_status; station_scans=0
 phy0=0; phy1=0; phy2=0; phy3=0; phy_other=0
+set -f
 for record in $apnames; do
     [ "$station_scans" -lt 4 ] || break
     phy=${record%%:*}; iface=${record#*:}
-    case "$iface" in *[!A-Za-z0-9_.:-]*|'') continue;; esac
-    case "$phy" in ''|*[!0-9]*) continue;; esac
-    case "$iface" in [A-Za-z0-9]*) ;; *) continue;; esac
+    # Linux IFNAMSIZ is 16 including the terminating NUL.
+    case "$iface" in *[!A-Za-z0-9_.-]*|'') station_status=failed; continue;; esac
+    case "$phy" in ''|*[!0-9]*) station_status=failed; continue;; esac
+    case "$iface" in [A-Za-z0-9]*) ;; *) station_status=failed; continue;; esac
+    if [ "${#iface}" -gt 15 ]; then station_status=failed; continue; fi
     station_scans=$((station_scans + 1))
     run_capture iw dev "$iface" station dump
     if [ "$RUN_STATUS" = ok ]; then
         one=$(count_pattern "$RUN_TEXT" '^Station '); stations=$((stations + one))
+        station_rows=$(literal_line "$RUN_TEXT" | awk -v dev="$iface" '
+            $1=="Station" && $2 ~ /^[0-9a-fA-F:-]+$/ {print "Station", $2, "(on", dev ")"}
+            $1=="tx" && $2=="bytes:" && $3 ~ /^[0-9]+$/ {print "tx bytes: 1"}')
         station_text=${station_text}${station_text:+
-}$RUN_TEXT
+}$station_rows
         case "$phy" in 0) phy0=$((phy0 + one));; 1) phy1=$((phy1 + one));; 2) phy2=$((phy2 + one));; 3) phy3=$((phy3 + one));; *) phy_other=$((phy_other + one));; esac
     elif [ "$station_status" = ok ]; then station_status=$RUN_STATUS; fi
 done
+set +f
+# An omitted AP or failed dump makes the station total incomplete.
+if [ "$station_status" = ok ] && [ "$station_scans" -lt "$apn" ]; then
+    station_status=unsupported
+fi
 station_value=$stations; [ "$station_status" = ok ] || station_value=unknown
 phys_value=$phys; ap_value=$apn; [ "$iw_status" = ok ] || { phys_value=unknown; ap_value=unknown; }
+if [ "$station_status" != ok ]; then
+    phy0=unknown; phy1=unknown; phy2=unknown; phy3=unknown; phy_other=unknown
+fi
 emit wireless iw "$station_status" phys=$phys_value,ap_interfaces=$ap_value,ap_stations=$station_value,phy0_stations=$phy0,phy1_stations=$phy1,phy2_stations=$phy2,phy3_stations=$phy3,other_phy_stations=$phy_other,station_scans=$station_scans
 
 run_capture iw list
@@ -350,7 +544,9 @@ if [ "$iwcap_status" = ok ]; then emit wireless_capabilities iw "$iwcap_status" 
 
 # Process ownership correlation uses process names only; never inspect args or
 # command lines. Keep output to counts and whether the diagnostic package runs.
-run_capture ps -A -o USER,NAME
+# KitKat toolbox ps has no -A/-o options. Its default listing contains process
+# names in the last column and does not include argv.
+run_capture ps
 ps_status=$RUN_STATUS; ps_text=$RUN_TEXT
 nemesis_proc=$(count_pattern "$ps_text" 'nemesis')
 tether_proc=$(count_pattern "$ps_text" 'tether|hostapd|dnsmasq')
@@ -361,8 +557,8 @@ np=$nemesis_proc; tp=$tether_proc; kp=$kp_proc; rp=$root_proc
 [ "$ps_status" = ok ] || { np=unknown; tp=unknown; kp=unknown; rp=unknown; procstate=unknown; }
 emit processes ps "$ps_status" nemesis=$np,tether=$tp,korea_projection=$kp,root_owned=$rp,diagnostic=$procstate
 
-# Correlate only fixed Korea Projection runtime signals. Read no config, PID,
-# boot ID, or command-line content; these are presence/coarse-state probes.
+# This group records presence and coarse state only. Separate provider checks
+# below compare current-boot ownership without reporting the underlying IDs.
 run_capture getprop sys.kp.aa_ap
 kp_signal=$RUN_TEXT
 backend_status=$RUN_STATUS
@@ -372,6 +568,96 @@ kp_config=$(presence /data/misc/wifi/hostapd-kp.conf)
 kp_runtime=$(presence /data/local/tmp/korea.projection)
 kp_pidfile=$(presence /data/local/tmp/korea.projection/dnsmasq.pid)
 emit backend_signals android "$backend_status" ap_signal=$kp_signal_state,hostapd_config=$kp_config,runtime=$kp_runtime,dnsmasq_pidfile=$kp_pidfile,processes=$kp_proc
+
+# Korea Projection's status file is a cached report. Never invoke status.sh
+# or treat these values as live evidence. Read a bounded regular file only.
+KP_CACHE=/data/local/tmp/korea-projection-status.txt
+parse_kp_cache() {
+    awk '
+        {
+            bytes+=length($0)+1
+            if ($0=="@read_complete") { markers++; next }
+            if (markers) bad=1
+            pos=index($0,"="); if (!pos) next
+            key=substr($0,1,pos-1); val=substr($0,pos+1)
+            if (key!="ap_mode" && key!="our_ap" && key!="other_ap" &&
+                key!="our_dhcp" && key!="cp_conn") next
+            if (++seen[key]!=1) { bad=1; next }
+            if (key=="ap_mode") {
+                if (val!="ours" && val!="stock" && val!="none") bad=1
+            } else if (key=="cp_conn") {
+                if (val !~ /^[0-9]+$/ || length(val)>6) bad=1
+            } else if (val!="yes" && val!="no") bad=1
+            values[key]=val
+        }
+        END {
+            if (bad || markers!=1 || bytes>65551 || !seen["ap_mode"] ||
+                !seen["our_ap"] || !seen["other_ap"] || !seen["our_dhcp"] ||
+                !seen["cp_conn"]) print "invalid"
+            else printf "ap_mode=%s,our_ap=%s,other_ap=%s,our_dhcp=%s,cp_conn=%s",
+                values["ap_mode"],values["our_ap"],values["other_ap"],
+                values["our_dhcp"],values["cp_conn"]
+        }'
+}
+if [ -L "$KP_CACHE" ]; then
+    emit korea_projection_cache proc failed reason=symlink_rejected
+elif [ ! -e "$KP_CACHE" ]; then
+    emit korea_projection_cache proc unsupported reason=cache_unavailable
+elif [ ! -f "$KP_CACHE" ] || [ ! -r "$KP_CACHE" ]; then
+    emit korea_projection_cache proc permission_denied reason=access_denied
+else
+    if [ -n "$BB" ]; then
+        cache_summary=$(
+            { "$TIMEOUT_BIN" timeout 2 "$BB" head -c 65537 "$KP_CACHE" 2>/dev/null && echo '@read_complete'; } |
+            parse_kp_cache 2>/dev/null
+        )
+    else
+        cache_summary=$(
+            { "$TIMEOUT_BIN" 2 head -c 65537 "$KP_CACHE" 2>/dev/null && echo '@read_complete'; } |
+            parse_kp_cache 2>/dev/null
+        )
+    fi
+    if [ -n "$cache_summary" ] && [ "$cache_summary" != invalid ]; then
+        emit korea_projection_cache proc ok "$cache_summary"
+    else
+        emit korea_projection_cache proc failed reason=cache_invalid
+    fi
+    unset cache_summary
+fi
+
+# Korea Projection 1.8.0 hotspot.sh:1396-1454 updates this event-derived
+# estimate only on new events. Never merge it into live station counts.
+kp_event_count() {
+    kp_events=/data/local/tmp/korea.projection/ktime
+    if [ -L "$kp_events" ]; then
+        emit korea_station_cache proc failed reason=symlink_rejected
+    elif [ ! -f "$kp_events" ] || [ ! -f /proc/sys/kernel/random/boot_id ]; then
+        emit korea_station_cache proc unsupported reason=cache_unavailable
+    elif [ ! -r "$kp_events" ] || [ ! -r /proc/sys/kernel/random/boot_id ]; then
+        emit korea_station_cache proc permission_denied reason=access_denied
+    else
+        if [ -n "$BB" ]; then run_capture "$BB" head -c 256 "$kp_events"
+        else run_capture head -c 256 "$kp_events"; fi
+        if [ "$RUN_STATUS" != ok ]; then
+            emit korea_station_cache proc "$RUN_STATUS" reason=query_unavailable
+        elif [ "${#RUN_TEXT}" -ge 255 ]; then
+            emit korea_station_cache proc failed reason=cache_invalid
+        else
+            # First field is compared in memory only. No boot ID or time in the report.
+            event_count=$(literal_line "$RUN_TEXT" | awk '
+                BEGIN { if ((getline boot < "/proc/sys/kernel/random/boot_id")!=1) boot="" }
+                NR==1 && NF==3 && boot!="" && boot!="none" && $1==boot &&
+                $2 ~ /^[0-9]+([.][0-9]+)?$/ && $3 ~ /^[0-9]+$/ && length($3)<=6 {
+                    count=$3+0; valid=1
+                }
+                END { if (NR==1 && valid) print count }' 2>/dev/null)
+            if [ -n "$event_count" ]; then emit korea_station_cache proc ok "count=$event_count"
+            else emit korea_station_cache proc failed reason=cache_invalid; fi
+        fi
+        unset RUN_TEXT event_count
+    fi
+}
+kp_event_count
 
 run_capture getprop init.svc.netd
 netd_status=$RUN_STATUS
@@ -405,9 +691,11 @@ run_ndc_capture 111 tether interface list
 tether_if_status=$RUN_STATUS; tether_if_text=$RUN_TEXT
 run_ndc_capture 112 tether dns list
 tether_dns_status=$RUN_STATUS; tether_dns_text=$RUN_TEXT
-if [ "$tether_if_status" = ok ]; then tether_if_count=$(printf '%s\n' "$tether_if_text" | awk '$1 ~ /^(wlan|wifi|ap|rmnet|usb|eth|ccmni|pdp)[A-Za-z0-9_.:-]*$/ {n++} END {print n+0}'); else tether_if_count=unknown; fi
-if [ "$tether_dns_status" = ok ]; then tether_dns_count=$(printf '%s\n' "$tether_dns_text" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/ || $i ~ /^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$/) n++} END {print n+0}'); else tether_dns_count=unknown; fi
+if [ "$tether_if_status" = ok ]; then tether_if_count=$(literal_line "$tether_if_text" | awk '$1 ~ /^[A-Za-z0-9_.:-]+$/ {n++} END {print n+0}'); else tether_if_count=unknown; fi
+if [ "$tether_dns_status" = ok ]; then tether_dns_count=$(literal_line "$tether_dns_text" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/ || $i ~ /^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$/) n++} END {print n+0}'); else tether_dns_count=unknown; fi
 emit netd_tether_feature ndc "$tether_status" availability=$tether_available,state=$tether_state,interfaces=$tether_if_count,dns_records=$tether_dns_count
+emit netd_tether_interfaces ndc "$tether_if_status" interfaces=$tether_if_count
+emit netd_tether_dns ndc "$tether_dns_status" dns_records=$tether_dns_count
 emit reachability policy unsupported reason=active_probe_disabled
 emit carrier_authorization policy unsupported reason=not_exposed
 
@@ -425,12 +713,25 @@ dhcp_sockets /proc/net/udp 0043 dhcp_ipv4_listeners
 dhcp_sockets /proc/net/udp6 0223 dhcp_ipv6_listeners
 
 # Android 4.4's pinned dnsmasq build uses this fixed lease path by default.
-# Drop hardware addresses, hostnames, and client IDs before the relationship
-# parser sees rows; only a numeric expiry and validated IPv4 address remain.
+# Drop hostnames and client IDs before the relationship parser sees rows.
+# Validated MAC and IPv4 fields are needed for in-memory alias correlation.
 REL_LEASE_STATUS=ok
 REL_LEASE_TEXT=
-if [ -r /data/misc/dhcp/dnsmasq.leases ]; then
-    REL_LEASE_TEXT=$(awk 'NF >= 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^([[:xdigit:]][[:xdigit:]]:){5}[[:xdigit:]][[:xdigit:]]$/ && $3 ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/ { split($3,a,"."); if(a[1]<256 && a[2]<256 && a[3]<256 && a[4]<256) print $1, $2, $3 }' /data/misc/dhcp/dnsmasq.leases 2>/dev/null)
+if [ -L /data/misc/dhcp/dnsmasq.leases ]; then REL_LEASE_STATUS=failed
+elif [ -f /data/misc/dhcp/dnsmasq.leases ] && [ -r /data/misc/dhcp/dnsmasq.leases ]; then
+    REL_LEASE_TEXT=$(awk '
+        function mac(s, a,n,i) {
+            n=split(s,a,":"); if(n!=6) return 0
+            for(i=1;i<=6;i++) if(a[i] !~ /^[[:xdigit:]][[:xdigit:]]$/) return 0
+            return 1
+        }
+        function ipv4(s, a,n,i) {
+            n=split(s,a,"[.]"); if(n!=4) return 0
+            for(i=1;i<=4;i++) if(a[i] !~ /^[0-9]+$/ || length(a[i])>3 || a[i]+0>255) return 0
+            return 1
+        }
+        NF>=5 && $1 ~ /^[0-9]+$/ && mac($2) && ipv4($3) { print $1, $2, $3 }
+    ' /data/misc/dhcp/dnsmasq.leases 2>/dev/null) || REL_LEASE_STATUS=failed
 elif [ -e /data/misc/dhcp/dnsmasq.leases ]; then REL_LEASE_STATUS=permission_denied
 else REL_LEASE_STATUS=unsupported
 fi
@@ -445,6 +746,7 @@ proc_name() {
     PROC_NAME=; PROC_PPID=
     [ -r "/proc/$1/stat" ] || return 1
     read _p _n _state _ppid _rest < "/proc/$1/stat" 2>/dev/null || return 1
+    [ "$_state" != Z ] || return 1
     case "$_n" in '(netd)'|'(dnsmasq)'|'(hostapd)') PROC_NAME=$_n;; *) return 1;; esac
     case "$_ppid" in ''|*[!0-9]*) return 1;; esac
     PROC_PPID=$_ppid
@@ -456,7 +758,7 @@ proc_args() {
     PROC_ARGS=
     [ "$trv" = 1 ] || return 1
     if [ "$TIMEOUT_KIND" = busybox ]; then
-        PROC_ARGS=$("$TIMEOUT_BIN" timeout 2 tr '\000' '\n' < "/proc/$1/cmdline" 2>/dev/null | awk '
+        PROC_ARGS=$("$TIMEOUT_BIN" timeout 2 "$BB" tr '\000' '\n' < "/proc/$1/cmdline" 2>/dev/null | awk '
             $0=="/data/misc/wifi/hostapd-kp.conf" { print "config=kp_hostapd"; next }
             $0=="-i" { need_iface=1; next }
             need_iface { if($0 ~ /^[A-Za-z0-9_.:-]+$/) print "--interface=" $0; need_iface=0; next }
@@ -477,11 +779,12 @@ proc_args() {
     return 0
 }
 KP_DNS_PID=
-if [ -r /data/local/tmp/korea.projection/dnsmasq.pid ] && [ -r /proc/sys/kernel/random/boot_id ]; then
+if [ -f /data/local/tmp/korea.projection/dnsmasq.pid ] && [ ! -L /data/local/tmp/korea.projection/dnsmasq.pid ] && [ -r /data/local/tmp/korea.projection/dnsmasq.pid ] && [ -r /proc/sys/kernel/random/boot_id ]; then
     read _kp_pid _kp_boot < /data/local/tmp/korea.projection/dnsmasq.pid 2>/dev/null
     read _boot_id < /proc/sys/kernel/random/boot_id 2>/dev/null
-    case "$_kp_pid" in ''|*[!0-9]*) :;; *) [ "$_kp_boot" = "$_boot_id" ] && KP_DNS_PID=$_kp_pid;; esac
+    case "$_kp_pid" in ''|*[!0-9]*) :;; *) [ -n "$_kp_boot" ] && [ "$_kp_boot" = "$_boot_id" ] && KP_DNS_PID=$_kp_pid;; esac
 fi
+unset _kp_boot _boot_id
 for _proc_dir in /proc/[0-9]*; do
     [ -d "$_proc_dir" ] || continue
     _pid=${_proc_dir##*/}
@@ -525,16 +828,16 @@ RELATION_FILE=/data/nemesis/apps/5w.bluelink.tethering/bin/relationships.awk
 if [ -r "$RELATION_FILE" ]; then
     # Failed or unsupported probes are omitted. Feeding their empty capture to
     # the parser would turn an unavailable source into a false zero-row result.
-    failed_inputs=0
     rel_input() {
         _id=$1; _source=$2; _status=$3; _text=$4
         if [ "$_status" = ok ]; then
-            printf '@section %s\n' "$_id"
-            [ -z "$_text" ] || printf '%s\n' "$_text"
+            literal_line "@section $_id"
+            [ -z "$_text" ] || literal_line "$_text"
         fi
     }
     RELATION_OUTPUT=$(
         {
+            rel_input links ip "$link_status" "$link_text"
             rel_input addresses4 ip "$a4status" "$a4text"
             rel_input addresses6 ip "$a6status" "$a6text"
             rel_input routes4 ip "$r4_status" "$r4_text"
@@ -543,47 +846,51 @@ if [ -r "$RELATION_FILE" ]; then
             rel_input rules6 ip "$rule6_status" "$rule6_text"
             rel_input neighbors4 ip "$n4s" "$n4text"
             rel_input neighbors6 ip "$n6s" "$n6text"
-            rel_input stations iw "$station_status" "$station_text"
+            # Keep successful APs if other scans fail. The input status below
+            # separately records that the overall station list is partial.
+            if [ -n "$station_text" ]; then rel_input stations iw ok "$station_text"
+            else rel_input stations iw "$station_status" ""; fi
             rel_input leases dhcp "$REL_LEASE_STATUS" "$REL_LEASE_TEXT"
-            rel_input iptables4 iptables "$fw4_status" "$fw4_text"
-            rel_input iptables6 iptables "$fw6_status" "$fw6_text"
             rel_input iwdev iw "$iw_status" "$iw_text"
-            printf '%s\n' '@section providers'; printf '%s\n' "$REL_PROVIDERS"
+            literal_line '@section providers'; literal_line "$REL_PROVIDERS"
             if [ "$tether_status" = ok ] || [ "$tether_if_status" = ok ] || [ "$tether_dns_status" = ok ]; then
-                printf '%s\n' '@section tether'
-                [ "$tether_status" != ok ] || { [ -n "$tether_state" ] && printf 'status=%s\n' "$tether_state"; }
-                if [ "$tether_if_status" = ok ]; then printf '%s\n' "$tether_if_text" | awk '$1 ~ /^(wlan|wifi|ap|rmnet|usb|eth|ccmni|pdp)[A-Za-z0-9_.:-]*$/ {print "interface=" $1}'; fi
-                if [ "$tether_dns_status" = ok ]; then printf '%s\n' "$tether_dns_text" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/ || $i ~ /^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$/) print "dns=" $i}'; fi
-            else
-                :
+                literal_line '@section tether'
+                [ "$tether_status" != ok ] || { [ -n "$tether_state" ] && literal_line "status=$tether_state"; }
+                if [ "$tether_if_status" = ok ]; then literal_line "$tether_if_text" | awk '$1 ~ /^[A-Za-z0-9_.:-]+$/ {print "interface=" $1}'; fi
+                if [ "$tether_dns_status" = ok ]; then literal_line "$tether_dns_text" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/ || $i ~ /^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$/) print "dns=" $i}'; fi
             fi
+            # Reserve room for AP and DHCP evidence before large rule sets.
+            if [ -n "$fw4_text" ]; then rel_input iptables4 iptables ok "$fw4_text"
+            else rel_input iptables4 iptables "$fw4_status" ""; fi
+            if [ -n "$fw6_text" ]; then rel_input iptables6 iptables ok "$fw6_text"
+            else rel_input iptables6 iptables "$fw6_status" ""; fi
         } | awk -f "$RELATION_FILE" 2>/dev/null
     )
     parser_status=$?
-    # The input emitter's diagnostics travel on stdout too; the parser output
-    # is isolated separately below so no parser failure is mistaken for data.
-    if [ "$parser_status" -eq 0 ]; then
-        printf '%s\n' "$RELATION_OUTPUT"
-        for input in addresses4:$a4status addresses6:$a6status routes4:$r4_status routes6:$r6_status rules4:$rule4_status rules6:$rule6_status neighbors4:$n4s neighbors6:$n6s stations:$station_status leases:$REL_LEASE_STATUS iptables4:$fw4_status iptables6:$fw6_status iwdev:$iw_status; do
+    # A providers summary is always expected, even without live daemons.
+    if [ "$parser_status" -eq 0 ] && [ -n "$RELATION_OUTPUT" ]; then
+        literal_line "$RELATION_OUTPUT"
+        for input in links:$link_status addresses4:$a4status addresses6:$a6status routes4:$r4_status routes6:$r6_status rules4:$rule4_status rules6:$rule6_status neighbors4:$n4s neighbors6:$n6s stations:$station_status leases:$REL_LEASE_STATUS iptables4:$fw4_status iptables6:$fw6_status iwdev:$iw_status; do
             input_id=${input%%:*}; input_status=${input#*:}
             if [ "$input_status" != ok ]; then
-                case "$input_id" in addresses*|routes*|rules*|neighbors*) input_source=ip;; iptables*) input_source=iptables;; stations|iwdev) input_source=iw;; leases) input_source=dhcp;; esac
+                case "$input_id" in links|addresses*|routes*|rules*|neighbors*) input_source=ip;; iptables*) input_source=iptables;; stations|iwdev) input_source=iw;; leases) input_source=dhcp;; esac
                 emit "relationship_input_$input_id" "$input_source" "$input_status" reason=query_unavailable
             fi
         done
         if [ "$tether_status" != ok ] && [ "$tether_if_status" != ok ] && [ "$tether_dns_status" != ok ]; then
-            emit relationship_input_tether ip "$tether_status" reason=query_unavailable
+            emit relationship_input_tether ndc "$tether_status" reason=query_unavailable
         fi
         emit topology_relations collector ok parser=complete
     else
         emit topology_relations collector failed reason=parser_failed
-        [ "$REL_LEASE_STATUS" = ok ] || emit dhcp_leases proc "$REL_LEASE_STATUS" reason=lease_file_unavailable
+        [ "$REL_LEASE_STATUS" != ok ] || emit dhcp_leases proc failed reason=parser_failed
     fi
-    [ "$REL_LEASE_STATUS" = ok ] || emit dhcp_leases proc "$REL_LEASE_STATUS" reason=lease_file_unavailable
 else
     emit topology_relations collector unsupported reason=parser_unavailable
-    emit dhcp_leases proc "$REL_LEASE_STATUS" reason=lease_file_unavailable
+    [ "$REL_LEASE_STATUS" != ok ] || emit dhcp_leases proc unsupported reason=parser_unavailable
 fi
+# A failed input has one status, independent of whether the parser ran.
+[ "$REL_LEASE_STATUS" = ok ] || emit dhcp_leases proc "$REL_LEASE_STATUS" reason=lease_file_unavailable
 
 read_kernel_setting() {
     read_forward "$1" "${3-}"
@@ -600,7 +907,11 @@ emit kernel_features proc_sysfs ok config_visibility=$config_visibility,conntrac
 package_version() {
     run_capture dumpsys package "$1"
     if [ "$RUN_STATUS" != ok ]; then PKG_STATUS=$RUN_STATUS; PKG_VERSION=unknown; return; fi
-    PKG_VERSION=$(printf '%s\n' "$RUN_TEXT" | awk -F= '/versionName=/ { v=$2; if(v ~ /^[0-9]+([.][0-9]+)*$/) {print v; exit} }')
+    PKG_VERSION=$(literal_line "$RUN_TEXT" | awk -F= '
+        /^[[:space:]]*versionName=/ {
+            v=$2; sub(/[[:space:]]+$/, "", v)
+            if(v ~ /^[0-9]+([.][0-9]+)?([.][0-9]+)?$/ && length(v)<=26) {print v; exit}
+        }')
     if [ -n "$PKG_VERSION" ]; then PKG_STATUS=ok; else PKG_STATUS=unsupported; PKG_VERSION=unknown; fi
 }
 package_version com.nemesis.bluelinktethering
@@ -609,7 +920,8 @@ package_version korea.projection.app
 kpver=$PKG_VERSION; kpstatus=$PKG_STATUS
 package_version com.korea.projection
 kpaltver=$PKG_VERSION; kpaltstatus=$PKG_STATUS
-package_version com.hmgapi
+# Open-HMG/HMG-API v1.0.2 core/app/AndroidManifest.xml
+package_version hmgapi.app
 hmgver=$PKG_VERSION; hmgstatus=$PKG_STATUS
 installed_version_file() {
     if [ -r "$1" ]; then
@@ -625,7 +937,7 @@ installed_version_file /data/nemesis/apps/korea.projection/NEMESIS.data korea_pr
 installed_version_file /data/nemesis/apps/hmgapi/NEMESIS.data hmg_api_version
 run_capture nemesis version
 if [ "$RUN_STATUS" = ok ]; then
-    version=$(printf '%s\n' "$RUN_TEXT" | awk '/^[0-9]+[.][0-9]+[.][0-9]+$/ { print; exit }')
+    version=$(literal_line "$RUN_TEXT" | awk '/^[0-9]+[.][0-9]+[.][0-9]+$/ { print; exit }')
     if [ -n "$version" ]; then emit nemesis_version nemesis ok "version=$version"; else emit nemesis_version nemesis failed reason=unrecognized_version; fi
 else emit nemesis_version nemesis "$RUN_STATUS" reason=query_unavailable
 fi

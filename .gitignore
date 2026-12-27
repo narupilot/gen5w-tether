@@ -6,3 +6,5 @@ __pycache__/
 /android/local.properties
 /android/app/build/
 /android/build/
+/.runtime/
+/tests/fixtures/diagnostics-v2-local-*.json

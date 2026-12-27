@@ -30,22 +30,29 @@ jobs:
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - name: Build diagnostic APK and run Android lint
         working-directory: android
-        run: ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
-      - name: Verify APK signature and build NEMESIS USB archive
+        run: ./gradlew --no-daemon :app:assembleDiagnostic :app:testDebugUnitTest :app:testDiagnosticUnitTest :app:lintDebug :app:lintDiagnostic
+      - name: Prepare verified ARM tool and corresponding source archive
+        run: python3 tools/prepare_busybox.py
+      - name: Build and verify NEMESIS USB archive
+        id: usb
         run: |
           mkdir -p dist
-          python3 tools/build_nemesis_usb.py \
-            --apk android/app/build/outputs/apk/debug/app-debug.apk \
+          archive=$(python3 tools/build_nemesis_usb.py \
+            --apk android/app/build/outputs/apk/diagnostic/app-diagnostic.apk \
             --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
-            --output dist/bluelink-diagnostics-0.3.0-usb.zip
-          unzip -t dist/bluelink-diagnostics-0.3.0-usb.zip
-          shasum -a 256 dist/bluelink-diagnostics-0.3.0-usb.zip | tee dist/SHA256SUMS
+            --output-dir dist)
+          python3 tools/verify_nemesis_usb.py \
+            --archive "dist/$archive" \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0"
+          (cd dist && sha256sum --check "$archive.sha256")
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "artifact=${archive%.zip}" >> "$GITHUB_OUTPUT"
       - name: Upload versioned USB diagnostics package
         uses: actions/upload-artifact@v4
         with:
-          name: bluelink-diagnostics-0.3.0-usb
+          name: ${{ steps.usb.outputs.artifact }}
           path: |
-            dist/bluelink-diagnostics-0.3.0-usb.zip
-            dist/SHA256SUMS
+            dist/${{ steps.usb.outputs.archive }}
+            dist/${{ steps.usb.outputs.archive }}.sha256
           if-no-files-found: error
           retention-days: 90

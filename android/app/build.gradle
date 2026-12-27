@@ -2,20 +2,78 @@ plugins {
     id 'com.android.application'
 }
 
+// Bind an APK to the exact app sources and diagnostic scripts packaged with it.
+// The digest is public. No machine paths, keys, or build timestamps enter it.
+def repo = rootProject.projectDir.parentFile
+def stampAssets = layout.buildDirectory.dir('generated/diagnosticAssets')
+def sourceInputs = files(
+        fileTree('src/main') { include '**/*.java', '**/*.xml' },
+        'build.gradle', rootProject.file('build.gradle'), rootProject.file('gradle.properties'),
+        new File(repo, 'package/runtime.lock.json'),
+        fileTree(new File(repo, 'package/bin')) { include '*.sh', '*.awk' })
+def stamp = tasks.register('writeDiagnosticStamp') {
+    inputs.files(sourceInputs).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(stampAssets)
+    doLast {
+        def sums = sourceInputs.files.collect { file ->
+            def name = repo.toPath().relativize(file.toPath()).toString().replace(File.separator, '/')
+            def sha = java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex()
+            "${name} ${sha}\n".toString()
+        }.sort().join('')
+        def digest = java.security.MessageDigest.getInstance('SHA-256').digest(sums.getBytes('UTF-8'))
+        def target = new File(stampAssets.get().asFile, 'diagnostic-inputs.sha256')
+        target.parentFile.mkdirs()
+        target.setText(digest.encodeHex().toString() + '\n', 'UTF-8')
+    }
+}
+
 android {
     namespace 'com.nemesis.bluelinktethering'
     compileSdk 35
+    buildToolsVersion '35.0.0'
+    sourceSets.main.assets.srcDir(stampAssets)
+    buildFeatures {
+        buildConfig true
+    }
+
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            systemProperty "robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2"
+            systemProperty "collector.fixture", rootProject.file("../tests/test_privileged_collector.py")
+            inputs.dir(rootProject.file("../package/bin"))
+            inputs.file(rootProject.file("../tests/test_privileged_collector.py"))
+        }
+    }
 
     defaultConfig {
         applicationId 'com.nemesis.bluelinktethering'
         minSdk 19
         targetSdk 28
-        versionCode 3
-        versionName '0.3.0'
+        versionCode 4
+        versionName '0.3.1'
+    }
+
+    buildTypes {
+        // Local/CI diagnostic build. No production key is distributed by this project.
+        diagnostic {
+            initWith release
+            debuggable false
+            vcsInfo { include = false }
+            signingConfig signingConfigs.debug
+        }
     }
 
     lint {
         // This app is sideloaded through NEMESIS, not distributed through Google Play.
         disable += 'ExpiredTargetSdkVersion'
     }
+}
+
+tasks.named('preBuild').configure { dependsOn(stamp) }
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    // 4.12 is the last Robolectric series with Android 4.4 support.
+    testImplementation 'org.robolectric:robolectric:4.12.2'
 }

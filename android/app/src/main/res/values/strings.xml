@@ -1,14 +1,52 @@
 <resources>
     <string name="app_name">Bluelink Tethering Diagnostics</string>
-    <string name="screen_title">NEMESIS · NETWORK DIAGNOSTICS</string>
-    <string name="screen_subtitle">Read-only framework and NEMESIS checks</string>
-    <string name="diagnostics_idle">Ready · diagnostics run only when requested</string>
-    <string name="diagnostics_starting">Starting read-only checks…</string>
-    <string name="collector_running_elapsed">Collecting diagnostics · elapsed (s) %1$d\nNEMESIS may return results when collection ends.</string>
-    <string name="collector_received_checks">Results received: %1$d\nCollecting remaining results…</string>
-    <string name="diagnostics_incomplete">Report incomplete · issues: %1$d · %2$s</string>
-    <string name="diagnostics_complete">Checks completed: %1$d · issues: %2$d · %3$s</string>
-    <string name="capture_phase">Capture selected phase</string>
-    <string name="export_json">Export JSON…</string>
-    <string name="delete_capture">Delete selected capture…</string>
+    <string name="screen_title">Gen5W 네트워크 진단</string>
+    <string name="version">읽기 전용  ·  %1$s</string>
+    <string name="close">닫기</string>
+    <string name="capture_phase">진단할 차량 상태</string>
+    <string name="capture">진단 시작</string>
+    <string name="export">전체 기록 내보내기</string>
+    <string name="history">저장 기록</string>
+    <string name="delete">삭제</string>
+    <string name="history_count">기록 %1$d / %2$d  ·  수집한 상태 %3$d / 4</string>
+    <string name="capture_label">%1$d  ·  %2$s  ·  %3$s</string>
+    <string name="idle">정차 후 현재 상태를 선택하고 진단을 시작하세요.</string>
+    <string name="running">진단 중  ·  %1$d초  ·  %2$d개 수신</string>
+    <string name="counts">성공 %1$d   실패 %2$d   권한 부족 %3$d   미지원 %4$d   일부 수집 %5$d</string>
+    <string name="no_records">저장된 진단이 없습니다</string>
+    <string name="empty">진단 결과가 여기에 표시됩니다.\n차량 설정을 바꾸거나 인터넷 공유를 켜지 않습니다.</string>
+    <string name="full">기록이 가득 찼습니다. 전체 기록을 내보낸 후 필요한 항목만 삭제하세요.</string>
+    <string name="loading">저장 기록을 읽고 있습니다.</string>
+    <string name="saving">진단 결과를 저장하고 있습니다.</string>
+    <string name="unsaved">내부 저장 실패. 앱을 닫기 전에 전체 기록을 내보내세요.</string>
+    <string name="storage_failure">저장 기록을 읽을 수 없습니다. 기존 파일은 그대로 보존했습니다.</string>
+    <string name="new_history">새 기록 시작</string>
+    <string name="preserve_history">읽을 수 없는 기록을 앱 내부에 별도로 보관하고 새 기록을 시작할까요? 이전 기록은 새 보고서에 포함되지 않습니다.</string>
+    <string name="preserved">기존 파일을 별도로 보관했습니다. 새 진단을 시작하세요.</string>
+    <string name="confirm_delete">선택한 기록을 삭제할까요?</string>
+    <string name="delete_failure">삭제할 수 없습니다. 저장 공간을 확인하세요.</string>
+    <string name="deleted">기록을 삭제했습니다.</string>
+    <string name="destinations">전체 기록을 저장할 위치</string>
+    <string name="choose_document">다른 위치 선택</string>
+    <string name="no_usb">쓰기 가능한 USB가 보이지 않습니다. USB를 다시 연결하거나 저장 위치를 선택하세요.</string>
+    <string name="no_provider">파일 선택기를 열 수 없습니다. USB 연결과 쓰기 권한을 확인하세요.</string>
+    <string name="exporting">전체 기록을 저장하고 내용을 대조하고 있습니다.</string>
+    <string name="exported">저장 및 검증 완료  ·  %1$d건</string>
+    <string name="export_cancelled">내보내기를 취소했습니다.</string>
+    <string name="export_failure">저장 또는 검증 실패. 생성된 파일은 사용하지 마세요. USB와 여유 공간을 확인한 뒤 다시 시도하세요.</string>
+    <string name="export_denied">저장 권한이 없습니다. 다른 위치를 선택하세요.</string>
+    <string name="reading_usb">저장할 USB를 확인하고 있습니다.</string>
+    <string name="busy">작업 중입니다. 완료될 때까지 기다려 주세요.</string>
+    <string-array name="phases">
+        <item>시동 후 초기 상태</item>
+        <item>무선 CarPlay 연결</item>
+        <item>comma four 연결 시도 후</item>
+        <item>두 기기 동시 연결</item>
+    </string-array>
+    <string-array name="hints">
+        <item>두 기기가 연결되기 전에 실행하세요.</item>
+        <item>차량에서 CarPlay 화면을 확인한 뒤 실행하세요.</item>
+        <item>차량 Wi-Fi에 연결을 시도하세요. 실패해도 기록하세요.</item>
+        <item>두 기기의 동시 연결이 확인된 경우에만 실행하세요.</item>
+    </string-array>
 </resources>
